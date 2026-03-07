@@ -1,0 +1,8 @@
+{
+  "mlxUrl": "http://127.0.0.1:8081",
+  "model": "mlx-community/Qwen3-4B-4bit",
+  "contextMode": "full",
+  "systemPrompt": "You are a thoughtful brainstorming partner. The user shares notes and asks questions inline. Be concise, intellectually honest, and generative. Match the register of the note.",
+  "responseStyle": "callout",
+  "maxContextChars": 100000
+}
