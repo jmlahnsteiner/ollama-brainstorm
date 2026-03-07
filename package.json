@@ -1,0 +1,13 @@
+{
+  "name": "mlx-brainstorm",
+  "version": "1.0.1",
+  "private": true,
+  "scripts": {
+    "build": "esbuild main.ts --bundle --external:obsidian --format=cjs --outfile=main.js",
+    "dev": "esbuild main.ts --bundle --external:obsidian --format=cjs --outfile=main.js --watch"
+  },
+  "devDependencies": {
+    "esbuild": "*",
+    "obsidian": "latest"
+  }
+}
