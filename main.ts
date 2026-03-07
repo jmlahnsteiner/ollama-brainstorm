@@ -50,6 +50,43 @@ async function mlxChat(
 		stream: true,
 	});
 
+	// Strip <think>…</think> blocks that Qwen3 and similar models emit before answering
+	let thinkBuf = "";
+	let inThink = false;
+	let thinkDone = false;
+
+	function filterThink(chunk: string): string {
+		if (thinkDone) return chunk;
+		thinkBuf += chunk;
+
+		// No think block at all — pass through immediately
+		if (!thinkBuf.startsWith("<think>")) {
+			thinkDone = true;
+			const out = thinkBuf;
+			thinkBuf = "";
+			return out;
+		}
+
+		// Strip the opening tag and mark us as inside the think block
+		if (!inThink) {
+			inThink = true;
+			thinkBuf = thinkBuf.slice(7);
+		}
+
+		// Wait until we see the closing tag
+		const endIdx = thinkBuf.indexOf("</think>");
+		if (endIdx !== -1) {
+			thinkDone = true;
+			inThink = false;
+			// Drop the think content; trim any leading blank lines from the real answer
+			const out = thinkBuf.slice(endIdx + 8).replace(/^\n+/, "");
+			thinkBuf = "";
+			return out;
+		}
+
+		return ""; // still buffering inside the think block
+	}
+
 	try {
 		// Obsidian's requestUrl doesn't support streaming — we use fetch directly
 		const response = await fetch(`${settings.mlxUrl}/v1/chat/completions`, {
@@ -79,7 +116,10 @@ async function mlxChat(
 				try {
 					const json = JSON.parse(data);
 					const content = json.choices?.[0]?.delta?.content;
-					if (content) onChunk(content);
+					if (content) {
+						const filtered = filterThink(content);
+						if (filtered) onChunk(filtered);
+					}
 					if (json.choices?.[0]?.finish_reason === "stop") {
 						onDone();
 						return;

@@ -1,4 +1,3 @@
-"use strict";
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -37,6 +36,32 @@ async function mlxChat(settings, messages, onChunk, onDone, onError) {
     messages,
     stream: true
   });
+  let thinkBuf = "";
+  let inThink = false;
+  let thinkDone = false;
+  function filterThink(chunk) {
+    if (thinkDone) return chunk;
+    thinkBuf += chunk;
+    if (!thinkBuf.startsWith("<think>")) {
+      thinkDone = true;
+      const out = thinkBuf;
+      thinkBuf = "";
+      return out;
+    }
+    if (!inThink) {
+      inThink = true;
+      thinkBuf = thinkBuf.slice(7);
+    }
+    const endIdx = thinkBuf.indexOf("</think>");
+    if (endIdx !== -1) {
+      thinkDone = true;
+      inThink = false;
+      const out = thinkBuf.slice(endIdx + 8).replace(/^\n+/, "");
+      thinkBuf = "";
+      return out;
+    }
+    return "";
+  }
   try {
     const response = await fetch(`${settings.mlxUrl}/v1/chat/completions`, {
       method: "POST",
@@ -50,12 +75,10 @@ async function mlxChat(settings, messages, onChunk, onDone, onError) {
     const decoder = new TextDecoder();
     while (true) {
       const { done, value } = await reader.read();
-      if (done)
-        break;
+      if (done) break;
       const lines = decoder.decode(value).split("\n").filter(Boolean);
       for (const line of lines) {
-        if (!line.startsWith("data: "))
-          continue;
+        if (!line.startsWith("data: ")) continue;
         const data = line.slice(6).trim();
         if (data === "[DONE]") {
           onDone();
@@ -64,8 +87,10 @@ async function mlxChat(settings, messages, onChunk, onDone, onError) {
         try {
           const json = JSON.parse(data);
           const content = json.choices?.[0]?.delta?.content;
-          if (content)
-            onChunk(content);
+          if (content) {
+            const filtered = filterThink(content);
+            if (filtered) onChunk(filtered);
+          }
           if (json.choices?.[0]?.finish_reason === "stop") {
             onDone();
             return;
@@ -106,12 +131,21 @@ function buildResponsePrefix(style, model) {
   const shortModel = model.includes("/") ? model.split("/").pop() : model;
   switch (style) {
     case "callout":
-      return `\n> [!ai]+ ${shortModel} \xB7 ${timestamp}\n> `;
+      return `
+> [!ai]+ ${shortModel} \xB7 ${timestamp}
+> `;
     case "hr":
-      return `\n\n---\n**${shortModel} \xB7 ${timestamp}**\n\n`;
+      return `
+
+---
+**${shortModel} \xB7 ${timestamp}**
+
+`;
     case "inline":
     default:
-      return `\n\n`;
+      return `
+
+`;
   }
 }
 function formatChunkForStyle(chunk, style) {
@@ -124,10 +158,8 @@ function buildResponseSuffix(style) {
   return style === "callout" ? "\n" : "\n\n";
 }
 var MlxBrainstormPlugin = class extends import_obsidian.Plugin {
-  constructor() {
-    super(...arguments);
-    this.activeRequest = null;
-  }
+  settings;
+  activeRequest = null;
   async onload() {
     await this.loadSettings();
     this.addCommand({
@@ -185,7 +217,13 @@ var MlxBrainstormPlugin = class extends import_obsidian.Plugin {
       { role: "system", content: this.settings.systemPrompt },
       {
         role: "user",
-        content: context ? `Here is my note for context:\n\n${context}\n\n---\n\nQuestion: ${question}` : question
+        content: context ? `Here is my note for context:
+
+${context}
+
+---
+
+Question: ${question}` : question
       }
     ];
     const docEnd = { line: editor.lastLine(), ch: editor.getLine(editor.lastLine()).length };
@@ -219,8 +257,7 @@ var MlxBrainstormPlugin = class extends import_obsidian.Plugin {
         new import_obsidian.Notice("Done.", 1500);
       },
       (err) => {
-        if (err.name === "AbortError")
-          return;
+        if (err.name === "AbortError") return;
         new import_obsidian.Notice(`MLX error: ${err.message}`);
         console.error("MLX plugin error:", err);
         this.activeRequest = null;
@@ -248,6 +285,7 @@ var MlxBrainstormPlugin = class extends import_obsidian.Plugin {
   }
 };
 var QuestionModal = class extends import_obsidian.Modal {
+  onSubmit;
   constructor(app, onSubmit) {
     super(app);
     this.onSubmit = onSubmit;
@@ -265,8 +303,7 @@ var QuestionModal = class extends import_obsidian.Modal {
         this.close();
         this.onSubmit(input.value.trim());
       }
-      if (e.key === "Escape")
-        this.close();
+      if (e.key === "Escape") this.close();
     });
     setTimeout(() => input.focus(), 50);
   }
@@ -275,6 +312,8 @@ var QuestionModal = class extends import_obsidian.Modal {
   }
 };
 var ModelListModal = class extends import_obsidian.Modal {
+  models;
+  onSelect;
   constructor(app, models, onSelect) {
     super(app);
     this.models = models;
@@ -301,6 +340,7 @@ var ModelListModal = class extends import_obsidian.Modal {
   }
 };
 var MlxSettingTab = class extends import_obsidian.PluginSettingTab {
+  plugin;
   constructor(app, plugin) {
     super(app, plugin);
     this.plugin = plugin;
