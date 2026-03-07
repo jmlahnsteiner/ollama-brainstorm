@@ -17,35 +17,34 @@ var __copyProps = (to, from, except, desc) => {
 };
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
-// src/main.ts
+// main.ts
 var main_exports = {};
 __export(main_exports, {
-  default: () => OllamaBrainstormPlugin
+  default: () => MlxBrainstormPlugin
 });
 module.exports = __toCommonJS(main_exports);
 var import_obsidian = require("obsidian");
 var DEFAULT_SETTINGS = {
-  ollamaUrl: "http://localhost:11434",
-  model: "qwen3",
+  mlxUrl: "http://localhost:8080",
+  model: "mlx-community/Qwen3-4B-4bit",
   contextMode: "full",
   systemPrompt: "You are a thoughtful brainstorming partner. The user shares notes and asks questions inline. Be concise, intellectually honest, and generative. Match the register of the note.",
   responseStyle: "callout",
   maxContextChars: 12e3
 };
-async function ollamaChat(settings, messages, onChunk, onDone, onError) {
+async function mlxChat(settings, messages, onChunk, onDone, onError) {
   const body = JSON.stringify({
-    model: settings.model,
     messages,
     stream: true
   });
   try {
-    const response = await fetch(`${settings.ollamaUrl}/api/chat`, {
+    const response = await fetch(`${settings.mlxUrl}/v1/chat/completions`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body
     });
     if (!response.ok || !response.body) {
-      throw new Error(`Ollama responded ${response.status}: ${await response.text()}`);
+      throw new Error(`MLX responded ${response.status}: ${await response.text()}`);
     }
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
@@ -55,11 +54,19 @@ async function ollamaChat(settings, messages, onChunk, onDone, onError) {
         break;
       const lines = decoder.decode(value).split("\n").filter(Boolean);
       for (const line of lines) {
+        if (!line.startsWith("data: "))
+          continue;
+        const data = line.slice(6).trim();
+        if (data === "[DONE]") {
+          onDone();
+          return;
+        }
         try {
-          const json = JSON.parse(line);
-          if (json.message?.content)
-            onChunk(json.message.content);
-          if (json.done) {
+          const json = JSON.parse(data);
+          const content = json.choices?.[0]?.delta?.content;
+          if (content)
+            onChunk(content);
+          if (json.choices?.[0]?.finish_reason === "stop") {
             onDone();
             return;
           }
@@ -96,23 +103,15 @@ function extractContext(editor, settings) {
 }
 function buildResponsePrefix(style, model) {
   const timestamp = (/* @__PURE__ */ new Date()).toLocaleTimeString("de-AT", { hour: "2-digit", minute: "2-digit" });
+  const shortModel = model.includes("/") ? model.split("/").pop() : model;
   switch (style) {
     case "callout":
-      return `
-> [!ai]+ ${model} \xB7 ${timestamp}
-> `;
+      return `\n> [!ai]+ ${shortModel} \xB7 ${timestamp}\n> `;
     case "hr":
-      return `
-
----
-**${model} \xB7 ${timestamp}**
-
-`;
+      return `\n\n---\n**${shortModel} \xB7 ${timestamp}**\n\n`;
     case "inline":
     default:
-      return `
-
-`;
+      return `\n\n`;
   }
 }
 function formatChunkForStyle(chunk, style) {
@@ -124,7 +123,7 @@ function formatChunkForStyle(chunk, style) {
 function buildResponseSuffix(style) {
   return style === "callout" ? "\n" : "\n\n";
 }
-var OllamaBrainstormPlugin = class extends import_obsidian.Plugin {
+var MlxBrainstormPlugin = class extends import_obsidian.Plugin {
   constructor() {
     super(...arguments);
     this.activeRequest = null;
@@ -133,7 +132,7 @@ var OllamaBrainstormPlugin = class extends import_obsidian.Plugin {
     await this.loadSettings();
     this.addCommand({
       id: "ask-at-cursor",
-      name: "Ask Ollama (use current line as question)",
+      name: "Ask MLX (use current line as question)",
       editorCallback: (editor, view) => {
         this.runQuery(editor, view);
       },
@@ -141,7 +140,7 @@ var OllamaBrainstormPlugin = class extends import_obsidian.Plugin {
     });
     this.addCommand({
       id: "ask-prompt",
-      name: "Ask Ollama (type a question)",
+      name: "Ask MLX (type a question)",
       editorCallback: (editor, view) => {
         new QuestionModal(this.app, (question) => {
           this.runQueryWithQuestion(editor, view, question);
@@ -151,21 +150,21 @@ var OllamaBrainstormPlugin = class extends import_obsidian.Plugin {
     });
     this.addCommand({
       id: "cancel-request",
-      name: "Cancel ongoing Ollama request",
+      name: "Cancel ongoing MLX request",
       callback: () => {
         if (this.activeRequest) {
           this.activeRequest.abort();
           this.activeRequest = null;
-          new import_obsidian.Notice("Ollama request cancelled.");
+          new import_obsidian.Notice("MLX request cancelled.");
         }
       }
     });
     this.addCommand({
       id: "list-models",
-      name: "List available Ollama models",
+      name: "List available MLX models",
       callback: () => this.listModels()
     });
-    this.addSettingTab(new OllamaSettingTab(this.app, this));
+    this.addSettingTab(new MlxSettingTab(this.app, this));
   }
   async runQuery(editor, view) {
     const { context, question } = extractContext(editor, this.settings);
@@ -186,13 +185,7 @@ var OllamaBrainstormPlugin = class extends import_obsidian.Plugin {
       { role: "system", content: this.settings.systemPrompt },
       {
         role: "user",
-        content: context ? `Here is my note for context:
-
-${context}
-
----
-
-Question: ${question}` : question
+        content: context ? `Here is my note for context:\n\n${context}\n\n---\n\nQuestion: ${question}` : question
       }
     ];
     const docEnd = { line: editor.lastLine(), ch: editor.getLine(editor.lastLine()).length };
@@ -203,7 +196,7 @@ Question: ${question}` : question
       ch: editor.getLine(editor.lastLine()).length
     };
     this.activeRequest = new AbortController();
-    await ollamaChat(
+    await mlxChat(
       this.settings,
       messages,
       (chunk) => {
@@ -228,23 +221,23 @@ Question: ${question}` : question
       (err) => {
         if (err.name === "AbortError")
           return;
-        new import_obsidian.Notice(`Ollama error: ${err.message}`);
-        console.error("Ollama plugin error:", err);
+        new import_obsidian.Notice(`MLX error: ${err.message}`);
+        console.error("MLX plugin error:", err);
         this.activeRequest = null;
       }
     );
   }
   async listModels() {
     try {
-      const res = await (0, import_obsidian.requestUrl)({ url: `${this.settings.ollamaUrl}/api/tags` });
-      const models = res.json.models?.map((m) => m.name) ?? [];
+      const res = await (0, import_obsidian.requestUrl)({ url: `${this.settings.mlxUrl}/v1/models` });
+      const models = res.json.data?.map((m) => m.id) ?? [];
       new ModelListModal(this.app, models, (selected) => {
         this.settings.model = selected;
         this.saveSettings();
         new import_obsidian.Notice(`Model switched to ${selected}`);
       }).open();
     } catch (e) {
-      new import_obsidian.Notice("Could not reach Ollama. Is it running?");
+      new import_obsidian.Notice("Could not reach MLX server. Is `mlx_lm.server` running?");
     }
   }
   async loadSettings() {
@@ -261,7 +254,7 @@ var QuestionModal = class extends import_obsidian.Modal {
   }
   onOpen() {
     const { contentEl } = this;
-    contentEl.createEl("h3", { text: "Ask Ollama" });
+    contentEl.createEl("h3", { text: "Ask MLX" });
     const input = contentEl.createEl("input", {
       type: "text",
       placeholder: "Your question\u2026"
@@ -289,7 +282,7 @@ var ModelListModal = class extends import_obsidian.Modal {
   }
   onOpen() {
     const { contentEl } = this;
-    contentEl.createEl("h3", { text: "Available Ollama Models" });
+    contentEl.createEl("h3", { text: "Available MLX Models" });
     if (this.models.length === 0) {
       contentEl.createEl("p", { text: "No models found." });
       return;
@@ -307,7 +300,7 @@ var ModelListModal = class extends import_obsidian.Modal {
     this.contentEl.empty();
   }
 };
-var OllamaSettingTab = class extends import_obsidian.PluginSettingTab {
+var MlxSettingTab = class extends import_obsidian.PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
     this.plugin = plugin;
@@ -315,15 +308,15 @@ var OllamaSettingTab = class extends import_obsidian.PluginSettingTab {
   display() {
     const { containerEl } = this;
     containerEl.empty();
-    containerEl.createEl("h2", { text: "Ollama Brainstorm" });
-    new import_obsidian.Setting(containerEl).setName("Ollama URL").setDesc("Base URL of your local Ollama instance").addText(
-      (t) => t.setValue(this.plugin.settings.ollamaUrl).onChange(async (v) => {
-        this.plugin.settings.ollamaUrl = v;
+    containerEl.createEl("h2", { text: "MLX Brainstorm" });
+    new import_obsidian.Setting(containerEl).setName("MLX server URL").setDesc("Base URL of your local mlx_lm.server instance").addText(
+      (t) => t.setValue(this.plugin.settings.mlxUrl).onChange(async (v) => {
+        this.plugin.settings.mlxUrl = v;
         await this.plugin.saveSettings();
       })
     );
-    new import_obsidian.Setting(containerEl).setName("Model").setDesc("Model name as shown in `ollama list`").addText(
-      (t) => t.setPlaceholder("qwen3").setValue(this.plugin.settings.model).onChange(async (v) => {
+    new import_obsidian.Setting(containerEl).setName("Model").setDesc("HuggingFace model ID passed to mlx_lm.server (e.g. mlx-community/Qwen3-4B-4bit)").addText(
+      (t) => t.setPlaceholder("mlx-community/Qwen3-4B-4bit").setValue(this.plugin.settings.model).onChange(async (v) => {
         this.plugin.settings.model = v;
         await this.plugin.saveSettings();
       })

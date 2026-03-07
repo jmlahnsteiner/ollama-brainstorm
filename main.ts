@@ -46,7 +46,6 @@ async function mlxChat(
 	onError: (err: Error) => void
 ): Promise<void> {
 	const body = JSON.stringify({
-		model: settings.model,
 		messages,
 		stream: true,
 	});
