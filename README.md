@@ -24,7 +24,16 @@ mlx_lm.server --model mlx-community/Qwen3-4B-4bit --port 8080
 
 Replace the model with any MLX-compatible model from HuggingFace. The server must be running before you use the plugin.
 
-**2. Install the plugin**
+**2. Build the plugin**
+
+```bash
+npm install
+npm run build        # build once
+# or
+npm run dev          # watch mode — rebuilds main.js on every save to main.ts
+```
+
+**3. Install the plugin**
 
 Copy `main.js` and `manifest.json` into your vault's plugin folder:
 
@@ -34,7 +43,7 @@ Copy `main.js` and `manifest.json` into your vault's plugin folder:
 
 Then enable it in **Settings → Community plugins**.
 
-**3. Configure**
+**4. Configure**
 
 Open **Settings → MLX Brainstorm** and confirm the server URL matches where you started `mlx_lm.server` (default: `http://localhost:8080`).
 
