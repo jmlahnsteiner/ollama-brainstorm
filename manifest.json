@@ -1,8 +1,8 @@
 {
   "id": "mlx-brainstorm",
   "name": "MLX Brainstorm",
-  "version": "1.0.0",
-  "minAppVersion": "1.0.0",
+  "version": "1.0.1",
+  "minAppVersion": "1.0.1",
   "description": "Brainstorm with local MLX models directly inside your notes.",
   "author": "Johannes",
   "isDesktopOnly": true
