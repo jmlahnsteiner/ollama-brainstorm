@@ -272,8 +272,9 @@ Question: ${question}` : question
   }
   async listModels() {
     try {
-      const res = await (0, import_obsidian.requestUrl)({ url: `${this.settings.mlxUrl}/v1/models` });
-      const models = res.json.data?.map((m) => m.id) ?? [];
+      const res = await fetch(`${this.settings.mlxUrl}/v1/models`);
+      const json = await res.json();
+      const models = json.data?.map((m) => m.id) ?? [];
       new ModelListModal(this.app, models, (selected) => {
         this.settings.model = selected;
         this.saveSettings();
