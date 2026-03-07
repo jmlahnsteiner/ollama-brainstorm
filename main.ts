@@ -7,7 +7,6 @@ import {
 	Plugin,
 	PluginSettingTab,
 	Setting,
-	requestUrl,
 } from "obsidian";
 
 // ── Settings ────────────────────────────────────────────────────────────────
@@ -344,8 +343,9 @@ export default class MlxBrainstormPlugin extends Plugin {
 
 	async listModels() {
 		try {
-			const res = await requestUrl({ url: `${this.settings.mlxUrl}/v1/models` });
-			const models: string[] = res.json.data?.map((m: { id: string }) => m.id) ?? [];
+			const res = await fetch(`${this.settings.mlxUrl}/v1/models`);
+			const json = await res.json();
+			const models: string[] = json.data?.map((m: { id: string }) => m.id) ?? [];
 			new ModelListModal(this.app, models, (selected) => {
 				this.settings.model = selected;
 				this.saveSettings();
