@@ -1,9 +1,9 @@
 {
-  "id": "ollama-brainstorm",
-  "name": "Ollama Brainstorm",
+  "id": "mlx-brainstorm",
+  "name": "MLX Brainstorm",
   "version": "1.0.0",
   "minAppVersion": "1.0.0",
-  "description": "Brainstorm with local Ollama models directly inside your notes.",
+  "description": "Brainstorm with local MLX models directly inside your notes.",
   "author": "Johannes",
   "isDesktopOnly": true
 }

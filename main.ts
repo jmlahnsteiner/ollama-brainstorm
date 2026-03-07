@@ -12,8 +12,8 @@ import {
 
 // ── Settings ────────────────────────────────────────────────────────────────
 
-interface OllamaSettings {
-	ollamaUrl: string;
+interface MlxSettings {
+	mlxUrl: string;
 	model: string;
 	contextMode: "full" | "selection" | "above";
 	systemPrompt: string;
@@ -21,9 +21,9 @@ interface OllamaSettings {
 	maxContextChars: number;
 }
 
-const DEFAULT_SETTINGS: OllamaSettings = {
-	ollamaUrl: "http://localhost:11434",
-	model: "qwen3",
+const DEFAULT_SETTINGS: MlxSettings = {
+	mlxUrl: "http://localhost:8080",
+	model: "mlx-community/Qwen3-4B-4bit",
 	contextMode: "full",
 	systemPrompt:
 		"You are a thoughtful brainstorming partner. The user shares notes and asks questions inline. Be concise, intellectually honest, and generative. Match the register of the note.",
@@ -31,16 +31,16 @@ const DEFAULT_SETTINGS: OllamaSettings = {
 	maxContextChars: 12000,
 };
 
-// ── Ollama API ───────────────────────────────────────────────────────────────
+// ── MLX API (OpenAI-compatible) ──────────────────────────────────────────────
 
-interface OllamaMessage {
+interface MlxMessage {
 	role: "system" | "user" | "assistant";
 	content: string;
 }
 
-async function ollamaChat(
-	settings: OllamaSettings,
-	messages: OllamaMessage[],
+async function mlxChat(
+	settings: MlxSettings,
+	messages: MlxMessage[],
 	onChunk: (token: string) => void,
 	onDone: () => void,
 	onError: (err: Error) => void
@@ -53,14 +53,14 @@ async function ollamaChat(
 
 	try {
 		// Obsidian's requestUrl doesn't support streaming — we use fetch directly
-		const response = await fetch(`${settings.ollamaUrl}/api/chat`, {
+		const response = await fetch(`${settings.mlxUrl}/v1/chat/completions`, {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
 			body,
 		});
 
 		if (!response.ok || !response.body) {
-			throw new Error(`Ollama responded ${response.status}: ${await response.text()}`);
+			throw new Error(`MLX responded ${response.status}: ${await response.text()}`);
 		}
 
 		const reader = response.body.getReader();
@@ -71,15 +71,22 @@ async function ollamaChat(
 			if (done) break;
 			const lines = decoder.decode(value).split("\n").filter(Boolean);
 			for (const line of lines) {
+				if (!line.startsWith("data: ")) continue;
+				const data = line.slice(6).trim();
+				if (data === "[DONE]") {
+					onDone();
+					return;
+				}
 				try {
-					const json = JSON.parse(line);
-					if (json.message?.content) onChunk(json.message.content);
-					if (json.done) {
+					const json = JSON.parse(data);
+					const content = json.choices?.[0]?.delta?.content;
+					if (content) onChunk(content);
+					if (json.choices?.[0]?.finish_reason === "stop") {
 						onDone();
 						return;
 					}
 				} catch {
-					// partial JSON chunk, ignore
+					// partial or malformed SSE chunk, ignore
 				}
 			}
 		}
@@ -91,7 +98,7 @@ async function ollamaChat(
 
 // ── Context extraction ───────────────────────────────────────────────────────
 
-function extractContext(editor: Editor, settings: OllamaSettings): { context: string; question: string } {
+function extractContext(editor: Editor, settings: MlxSettings): { context: string; question: string } {
 	const cursor = editor.getCursor();
 	const fullText = editor.getValue();
 	const lines = fullText.split("\n");
@@ -131,20 +138,22 @@ function extractContext(editor: Editor, settings: OllamaSettings): { context: st
 
 // ── Response formatting ──────────────────────────────────────────────────────
 
-function buildResponsePrefix(style: OllamaSettings["responseStyle"], model: string): string {
+function buildResponsePrefix(style: MlxSettings["responseStyle"], model: string): string {
 	const timestamp = new Date().toLocaleTimeString("de-AT", { hour: "2-digit", minute: "2-digit" });
+	// Use just the short model name after the last "/" for display
+	const shortModel = model.includes("/") ? model.split("/").pop()! : model;
 	switch (style) {
 		case "callout":
-			return `\n> [!ai]+ ${model} · ${timestamp}\n> `;
+			return `\n> [!ai]+ ${shortModel} · ${timestamp}\n> `;
 		case "hr":
-			return `\n\n---\n**${model} · ${timestamp}**\n\n`;
+			return `\n\n---\n**${shortModel} · ${timestamp}**\n\n`;
 		case "inline":
 		default:
 			return `\n\n`;
 	}
 }
 
-function formatChunkForStyle(chunk: string, style: OllamaSettings["responseStyle"]): string {
+function formatChunkForStyle(chunk: string, style: MlxSettings["responseStyle"]): string {
 	if (style === "callout") {
 		// Each newline in a callout needs "> " prefix
 		return chunk.replace(/\n/g, "\n> ");
@@ -152,14 +161,14 @@ function formatChunkForStyle(chunk: string, style: OllamaSettings["responseStyle
 	return chunk;
 }
 
-function buildResponseSuffix(style: OllamaSettings["responseStyle"]): string {
+function buildResponseSuffix(style: MlxSettings["responseStyle"]): string {
 	return style === "callout" ? "\n" : "\n\n";
 }
 
 // ── Main Plugin ──────────────────────────────────────────────────────────────
 
-export default class OllamaBrainstormPlugin extends Plugin {
-	settings: OllamaSettings;
+export default class MlxBrainstormPlugin extends Plugin {
+	settings: MlxSettings;
 	private activeRequest: AbortController | null = null;
 
 	async onload() {
@@ -168,7 +177,7 @@ export default class OllamaBrainstormPlugin extends Plugin {
 		// Command: ask question at cursor
 		this.addCommand({
 			id: "ask-at-cursor",
-			name: "Ask Ollama (use current line as question)",
+			name: "Ask MLX (use current line as question)",
 			editorCallback: (editor: Editor, view: MarkdownView) => {
 				this.runQuery(editor, view);
 			},
@@ -178,7 +187,7 @@ export default class OllamaBrainstormPlugin extends Plugin {
 		// Command: ask with custom prompt via modal
 		this.addCommand({
 			id: "ask-prompt",
-			name: "Ask Ollama (type a question)",
+			name: "Ask MLX (type a question)",
 			editorCallback: (editor: Editor, view: MarkdownView) => {
 				new QuestionModal(this.app, (question) => {
 					this.runQueryWithQuestion(editor, view, question);
@@ -190,12 +199,12 @@ export default class OllamaBrainstormPlugin extends Plugin {
 		// Command: cancel ongoing request
 		this.addCommand({
 			id: "cancel-request",
-			name: "Cancel ongoing Ollama request",
+			name: "Cancel ongoing MLX request",
 			callback: () => {
 				if (this.activeRequest) {
 					this.activeRequest.abort();
 					this.activeRequest = null;
-					new Notice("Ollama request cancelled.");
+					new Notice("MLX request cancelled.");
 				}
 			},
 		});
@@ -203,11 +212,11 @@ export default class OllamaBrainstormPlugin extends Plugin {
 		// Command: list available models
 		this.addCommand({
 			id: "list-models",
-			name: "List available Ollama models",
+			name: "List available MLX models",
 			callback: () => this.listModels(),
 		});
 
-		this.addSettingTab(new OllamaSettingTab(this.app, this));
+		this.addSettingTab(new MlxSettingTab(this.app, this));
 	}
 
 	async runQuery(editor: Editor, view: MarkdownView) {
@@ -232,7 +241,7 @@ export default class OllamaBrainstormPlugin extends Plugin {
 
 		new Notice(`Asking ${this.settings.model}…`, 2000);
 
-		const messages: OllamaMessage[] = [
+		const messages: MlxMessage[] = [
 			{ role: "system", content: this.settings.systemPrompt },
 			{
 				role: "user",
@@ -255,7 +264,7 @@ export default class OllamaBrainstormPlugin extends Plugin {
 
 		this.activeRequest = new AbortController();
 
-		await ollamaChat(
+		await mlxChat(
 			this.settings,
 			messages,
 			(chunk) => {
@@ -280,8 +289,8 @@ export default class OllamaBrainstormPlugin extends Plugin {
 			},
 			(err) => {
 				if (err.name === "AbortError") return;
-				new Notice(`Ollama error: ${err.message}`);
-				console.error("Ollama plugin error:", err);
+				new Notice(`MLX error: ${err.message}`);
+				console.error("MLX plugin error:", err);
 				this.activeRequest = null;
 			}
 		);
@@ -289,15 +298,15 @@ export default class OllamaBrainstormPlugin extends Plugin {
 
 	async listModels() {
 		try {
-			const res = await requestUrl({ url: `${this.settings.ollamaUrl}/api/tags` });
-			const models: string[] = res.json.models?.map((m: { name: string }) => m.name) ?? [];
+			const res = await requestUrl({ url: `${this.settings.mlxUrl}/v1/models` });
+			const models: string[] = res.json.data?.map((m: { id: string }) => m.id) ?? [];
 			new ModelListModal(this.app, models, (selected) => {
 				this.settings.model = selected;
 				this.saveSettings();
 				new Notice(`Model switched to ${selected}`);
 			}).open();
 		} catch (e) {
-			new Notice("Could not reach Ollama. Is it running?");
+			new Notice("Could not reach MLX server. Is `mlx_lm.server` running?");
 		}
 	}
 
@@ -322,7 +331,7 @@ class QuestionModal extends Modal {
 
 	onOpen() {
 		const { contentEl } = this;
-		contentEl.createEl("h3", { text: "Ask Ollama" });
+		contentEl.createEl("h3", { text: "Ask MLX" });
 
 		const input = contentEl.createEl("input", {
 			type: "text",
@@ -358,7 +367,7 @@ class ModelListModal extends Modal {
 
 	onOpen() {
 		const { contentEl } = this;
-		contentEl.createEl("h3", { text: "Available Ollama Models" });
+		contentEl.createEl("h3", { text: "Available MLX Models" });
 		if (this.models.length === 0) {
 			contentEl.createEl("p", { text: "No models found." });
 			return;
@@ -380,10 +389,10 @@ class ModelListModal extends Modal {
 
 // ── Settings Tab ─────────────────────────────────────────────────────────────
 
-class OllamaSettingTab extends PluginSettingTab {
-	plugin: OllamaBrainstormPlugin;
+class MlxSettingTab extends PluginSettingTab {
+	plugin: MlxBrainstormPlugin;
 
-	constructor(app: App, plugin: OllamaBrainstormPlugin) {
+	constructor(app: App, plugin: MlxBrainstormPlugin) {
 		super(app, plugin);
 		this.plugin = plugin;
 	}
@@ -391,26 +400,26 @@ class OllamaSettingTab extends PluginSettingTab {
 	display(): void {
 		const { containerEl } = this;
 		containerEl.empty();
-		containerEl.createEl("h2", { text: "Ollama Brainstorm" });
+		containerEl.createEl("h2", { text: "MLX Brainstorm" });
 
 		new Setting(containerEl)
-			.setName("Ollama URL")
-			.setDesc("Base URL of your local Ollama instance")
+			.setName("MLX server URL")
+			.setDesc("Base URL of your local mlx_lm.server instance")
 			.addText((t) =>
 				t
-					.setValue(this.plugin.settings.ollamaUrl)
+					.setValue(this.plugin.settings.mlxUrl)
 					.onChange(async (v) => {
-						this.plugin.settings.ollamaUrl = v;
+						this.plugin.settings.mlxUrl = v;
 						await this.plugin.saveSettings();
 					})
 			);
 
 		new Setting(containerEl)
 			.setName("Model")
-			.setDesc("Model name as shown in `ollama list`")
+			.setDesc("HuggingFace model ID passed to mlx_lm.server (e.g. mlx-community/Qwen3-4B-4bit)")
 			.addText((t) =>
 				t
-					.setPlaceholder("qwen3")
+					.setPlaceholder("mlx-community/Qwen3-4B-4bit")
 					.setValue(this.plugin.settings.model)
 					.onChange(async (v) => {
 						this.plugin.settings.model = v;
@@ -428,7 +437,7 @@ class OllamaSettingTab extends PluginSettingTab {
 					.addOption("selection", "Selected text only")
 					.setValue(this.plugin.settings.contextMode)
 					.onChange(async (v) => {
-						this.plugin.settings.contextMode = v as OllamaSettings["contextMode"];
+						this.plugin.settings.contextMode = v as MlxSettings["contextMode"];
 						await this.plugin.saveSettings();
 					})
 			);
@@ -443,7 +452,7 @@ class OllamaSettingTab extends PluginSettingTab {
 					.addOption("inline", "Inline (no decoration)")
 					.setValue(this.plugin.settings.responseStyle)
 					.onChange(async (v) => {
-						this.plugin.settings.responseStyle = v as OllamaSettings["responseStyle"];
+						this.plugin.settings.responseStyle = v as MlxSettings["responseStyle"];
 						await this.plugin.saveSettings();
 					})
 			);
