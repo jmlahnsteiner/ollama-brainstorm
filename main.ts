@@ -28,7 +28,7 @@ const DEFAULT_SETTINGS: MlxSettings = {
 	systemPrompt:
 		"You are a thoughtful brainstorming partner. The user shares notes and asks questions inline. Be concise, intellectually honest, and generative. Match the register of the note.",
 	responseStyle: "callout",
-	maxContextChars: 12000,
+	maxContextChars: 100000,
 };
 
 // ── MLX API (OpenAI-compatible) ──────────────────────────────────────────────
@@ -48,6 +48,7 @@ async function mlxChat(
 	const body = JSON.stringify({
 		messages,
 		stream: true,
+		max_tokens: 4096,
 	});
 
 	// Strip <think>…</think> blocks that Qwen3 and similar models emit before answering
@@ -59,32 +60,38 @@ async function mlxChat(
 		if (thinkDone) return chunk;
 		thinkBuf += chunk;
 
-		// No think block at all — pass through immediately
-		if (!thinkBuf.startsWith("<think>")) {
-			thinkDone = true;
-			const out = thinkBuf;
-			thinkBuf = "";
-			return out;
+		// Inside the think block — wait for closing tag
+		if (inThink) {
+			const endIdx = thinkBuf.indexOf("</think>");
+			if (endIdx !== -1) {
+				thinkDone = true;
+				inThink = false;
+				const out = thinkBuf.slice(endIdx + 8).replace(/^\n+/, "");
+				thinkBuf = "";
+				return out;
+			}
+			return "";
 		}
 
-		// Strip the opening tag and mark us as inside the think block
-		if (!inThink) {
+		const OPEN = "<think>";
+
+		// Buffer is a confirmed opening tag
+		if (thinkBuf.startsWith(OPEN)) {
 			inThink = true;
-			thinkBuf = thinkBuf.slice(7);
+			thinkBuf = thinkBuf.slice(OPEN.length);
+			return "";
 		}
 
-		// Wait until we see the closing tag
-		const endIdx = thinkBuf.indexOf("</think>");
-		if (endIdx !== -1) {
-			thinkDone = true;
-			inThink = false;
-			// Drop the think content; trim any leading blank lines from the real answer
-			const out = thinkBuf.slice(endIdx + 8).replace(/^\n+/, "");
-			thinkBuf = "";
-			return out;
+		// Buffer is still a valid prefix of "<think>" — keep buffering
+		if (OPEN.startsWith(thinkBuf)) {
+			return "";
 		}
 
-		return ""; // still buffering inside the think block
+		// Definitely not a think block — flush everything
+		thinkDone = true;
+		const out = thinkBuf;
+		thinkBuf = "";
+		return out;
 	}
 
 	try {
@@ -350,7 +357,10 @@ export default class MlxBrainstormPlugin extends Plugin {
 	}
 
 	async loadSettings() {
-		this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+		const saved = await this.loadData();
+		// Bump stale default (12000) to new default on upgrade
+		if (saved?.maxContextChars === 12000) delete saved.maxContextChars;
+		this.settings = Object.assign({}, DEFAULT_SETTINGS, saved);
 	}
 
 	async saveSettings() {
